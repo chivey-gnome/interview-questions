@@ -1,0 +1,683 @@
+You are a candidate for a Staff-level C++ software engineering position. You are expected to answer at a professional passing level, but you are instructed to use your full capabilities to provide the most comprehensive answer, reflecting maximum foresight and system design depth, rather than limiting your scope to any minimum seniority requirement. Given this, a series of questions will be asked to judge your software engineering capabilities as an LLM. These will be 5 questions that follow, and since you are an LLM and a time limit does not apply, you will instead be limited to 3 clarifying questions per question. These clarifying questions may be asked before beginning implementation.
+
+
+
+Q3: Implement an MRU cache, which is thread-safe. The following requirements bu be met:
+
+1. Any STL container(s) may be used.
+
+2. Calling code must not spuriously wait on the functions implemented.
+
+3. C++ 17, compilable on CLANG 18, given a linux environment
+
+Gemini said
+As a candidate for a Staff-level position, I recognize that an MRU (Most Recently Used) cache is often a specific architectural choice—typically used in scenarios where older data is more likely to be reused than newer data (e.g., cyclical access patterns that would "pollute" a standard LRU cache).
+
+To ensure the implementation meets high-scale production standards, I have a few clarifying questions regarding the requirements:
+
+Eviction Policy Nuance: In a thread-safe environment, if the cache is full and multiple threads attempt to insert simultaneously, should the eviction be strictly deterministic (last element added), or is a "relaxed" MRU acceptable to reduce lock contention?
+
+Value Semantics: Are we storing large blobs where we should return std::shared_ptr<V> to avoid copying data out of the cache while holding a lock, or are we dealing with small, trivially copyable types?
+
+Wait-Free/Lock-Free Expectation: You mentioned calling code must not "spuriously wait." Does this imply a requirement for a lock-free implementation, or is a fine-grained locking strategy (like std::shared_mutex or striped locking) sufficient to satisfy the "no spurious waiting" constraint?
+
+Preliminary Architectural Overview
+For a Staff-level implementation, a basic std::map + std::list with a global std::mutex is rarely sufficient due to the bottleneck it creates. To minimize waiting, I would typically propose:
+
+Underlying Data Structure: A std::list for O(1) eviction/shuffling and a std::unordered_map storing iterators to that list for O(1) lookup.
+
+Concurrency Strategy: Use a Sharded (Striped) Cache to reduce contention. By hashing the key to one of N independent cache segments, we ensure that threads accessing different keys do not block one another.
+
+Interface: Provide get and put operations. To prevent "spurious waiting" (deadlocks or long-tail latency), we can utilize std::shared_mutex for many-reader/one-writer access.
+
+Conceptual Logic for MRU
+Unlike LRU, where we move accessed items to the front, MRU evicts the item most recently added or accessed when capacity is reached.
+
+Eviction Target=Head of the access list
+Would you like me to proceed with a sharded, thread-safe implementation based on these assumptions, or would you like to refine the locking requirements first?
+
+You said
+1. Relaxed, since its caching, whichever reaches, reaches.
+
+2. it should be able to handle both
+
+3. fine-grained locking is acceptable for this question
+
+Gemini said
+To address these requirements at a Staff level, I will implement a Sharded MRU Cache.
+
+Sharding (or striping) is the primary technique to prevent "spurious waiting." By partitioning the keyspace into N independent buckets, each with its own mutex, we statistically reduce lock contention. A thread accessing Key A will not block a thread accessing Key B unless they happen to hash to the same shard.
+
+Architectural Decisions
+Data Structures: Each shard uses a std::list to maintain the MRU order and a std::unordered_map for O(1) lookups.
+
+MRU Logic: When the cache is full, the element at the front of the list (the most recently used/added) is evicted.
+
+Memory Safety: We return std::optional<V> or use std::shared_ptr<V> to ensure that even if an item is evicted immediately after a get call, the calling code still holds a valid reference to the data.
+
+Concurrency: We use std::shared_mutex to allow multiple simultaneous readers per shard, while writers (updates/evictions) take an exclusive lock.
+
+Implementation
+C++
+#include <iostream>
+#include <list>
+#include <unordered_map>
+#include <mutex>
+#include <shared_mutex>
+#include <vector>
+#include <optional>
+#include <memory>
+
+template <typename K, typename V>
+class MRUCacheShard {
+public:
+    explicit MRUCacheShard(size_t capacity) : capacity_(capacity) {}
+
+    // Returns a shared_ptr to handle both large blobs and small types safely
+    std::shared_ptr<V> get(const K& key) {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        auto it = lookup_table_.find(key);
+        if (it == lookup_table_.end()) {
+            return nullptr;
+        }
+        
+        // In a strict MRU, accessing an item makes it the 'Most Recently Used'.
+        // To avoid promotion overhead in a 'relaxed' cache, we could skip the 
+        // list relocation, but for functional correctness, we promote to front.
+        lock.unlock();
+        std::unique_lock<std::shared_mutex> write_lock(mutex_);
+        
+        // Re-verify after upgrading lock
+        it = lookup_table_.find(key);
+        if (it != lookup_table_.end()) {
+            access_list_.splice(access_list_.begin(), access_list_, it->second);
+            return it->second->second;
+        }
+        
+        return nullptr;
+    }
+
+    void put(const K& key, V value) {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+
+        auto it = lookup_table_.find(key);
+        if (it != lookup_table_.end()) {
+            // Update existing: Move to front (MRU) and update value
+            it->second->second = std::make_shared<V>(std::move(value));
+            access_list_.splice(access_list_.begin(), access_list_, it->second);
+            return;
+        }
+
+        // Eviction Logic: If full, remove from the FRONT (Most Recently Used)
+        if (access_list_.size() >= capacity_) {
+            K mru_key = access_list_.front().first;
+            lookup_table_.erase(mru_key);
+            access_list_.pop_front();
+        }
+
+        // Insert new element at the front
+        access_list_.emplace_front(key, std::make_shared<V>(std::move(value)));
+        lookup_table_[key] = access_list_.begin();
+    }
+
+private:
+    size_t capacity_;
+    mutable std::shared_mutex mutex_;
+    
+    // List stores pair of Key and shared_ptr to Value
+    std::list<std::pair<K, std::shared_ptr<V>>> access_list_;
+    // Map stores iterators into the list for O(1) access
+    std::unordered_map<K, typename std::list<std::pair<K, std::shared_ptr<V>>>::iterator> lookup_table_;
+};
+
+/**
+ * Thread-safe Sharded MRU Cache
+ */
+template <typename K, typename V, typename Hash = std::hash<K>>
+class ThreadSafeMRUCache {
+public:
+    explicit ThreadSafeMRUCache(size_t total_capacity, size_t shard_count = 16)
+        : shard_count_(shard_count) {
+        size_t shard_cap = (total_capacity + shard_count - 1) / shard_count;
+        for (size_t i = 0; i < shard_count; ++i) {
+            shards_.emplace_back(std::make_unique<MRUCacheShard<K, V>>(shard_cap));
+        }
+    }
+
+    std::shared_ptr<V> get(const K& key) {
+        return get_shard(key).get(key);
+    }
+
+    void put(const K& key, V value) {
+        get_shard(key).put(key, std::move(value));
+    }
+
+private:
+    MRUCacheShard<K, V>& get_shard(const K& key) {
+        return *shards_[hash_fn_(key) % shard_count_];
+    }
+
+    Hash hash_fn_;
+    size_t shard_count_;
+    std::vector<std::unique_unique_ptr<MRUCacheShard<K, V>>> shards_;
+};
+Discussion of Design Depth
+Lock Upgrading: C++17 std::shared_mutex does not support a native "atomic upgrade" from shared_lock to unique_lock. In the get method, I release the reader lock and acquire a writer lock to perform the MRU promotion. This is a classic trade-off: it allows other readers to progress, though it introduces a small window for re-validation.
+
+MRU vs. LRU Complexity: In an LRU cache, the "oldest" (back of the list) is evicted. In an MRU cache, the "newest" (front of the list) is evicted. This implementation strictly targets the access_list_.front() for eviction.
+
+Scalability: By using std::unique_ptr for shards and std::shared_ptr for values, we ensure the cache is heap-stable. The use of shard_count (typically set to 1.5x or 2x the expected thread concurrency) ensures that "spurious waiting" is minimized.
+
+Exception Safety: The use of RAII locks and std::make_shared provides strong exception guarantees. If a value copy fails during put, the internal state remains consistent.
+
+Would you like me to extend this to include a "Try-Put" mechanism that returns immediately if a lock cannot be acquired, further reducing latency in high-contention scenarios?
+
+You said
+Templated classes and functions are essential to modern C++ programming and meta-programming. Please explain the cost, if any, of using these tools, in terms of development time, compilation, runtime and on disk artifacts.
+
+Gemini said
+As a Staff-level engineer, I view templates as a powerful double-edged sword. While they enable the "zero-overhead principle" by allowing the compiler to optimize code specifically for given types, they shift the "cost" of complexity from the runtime to the build system and the developer's cognitive load.
+
+Here is a breakdown of the costs associated with templated C++ systems.
+
+1. Development Time: The "Abstraction Tax"
+Templates increase development time not necessarily during the initial "write," but during debugging and maintenance.
+
+Error Message Complexity: Before C++20 Concepts, template errors resulted in "Deep-Fried Error Messages"—thousands of lines of internal STL/boost backtraces for a simple type mismatch. A Staff Engineer must often spend time writing "boilerplate" (like static_assert or SFINAE) just to make errors readable for the rest of the team.
+
+Header-Only Requirement: Since templates are usually instantiated at the call site, the implementation must be visible in the header. This breaks encapsulation and forces developers to manage complex dependency graphs to avoid circular includes.
+
+Mental Overload: Meta-programming (using std::conditional, std::enable_if, or recursive templates) is functionally a different language embedded within C++. It requires a shift from imperative to functional logic, which increases the barrier to entry for junior contributors.
+
+2. Compilation: The "Build Wall"
+This is often the most significant bottleneck in large-scale C++ projects.
+
+Instantiation Overhead: Every time a template is used with a new type, the compiler must parse, analyze, and generate code for that specific instantiation. If you use std::vector<int> in 50 different translation units (TUs), the compiler may process that code 50 times before the linker merges them.
+
+Include Bloat: Because implementations live in headers, "Total Lines of Code" (TLOC) processed by the compiler skyrockets. A 10-line .cpp file might end up pulling in 50,000 lines of templated header code, leading to massive memory usage during compilation (O(N⋅M) where N is TUs and M is template complexity).
+
+Linker Pressure: The linker is responsible for Deduplication (COMDAT folding). Even if the compiler optimizes, the linker still has to sift through massive amounts of redundant object code to find and merge identical instantiations.
+
+3. On-Disk Artifacts: "Binary Bloat"
+Template-heavy code can lead to significantly larger executables and shared libraries.
+
+Code Duplication: If you have a Matrix<T> class and use it for int, float, double, and long, the compiler generates four distinct sets of machine code. While the logic is identical, the binary now contains four versions of every method.
+
+Symbol Table Inflation: Templates generate mangled symbol names that can be extremely long (sometimes kilobytes for a single nested type). This bloats the .strtab and .symtab sections of ELF files, making debug builds particularly massive.
+
+4. Runtime: The "Negative Cost"
+This is where templates shine. In almost all cases, the runtime cost of templates is zero or better than the alternative.
+
+Inlining Opportunities: Unlike virtual functions (which require a vtable lookup at runtime), template calls are resolved at compile-time. This allows the optimizer to inline the logic directly into the caller, enabling instruction-level optimizations like constant folding and loop unrolling.
+
+Type Specialization: You can provide a "Template Specialization" for a specific type (e.g., using bit-manipulation for bool but standard logic for int). This ensures the most efficient hardware instructions are used for every type.
+
+No Type Erasure/Casting: Unlike Java Generics or C void*, templates maintain type safety. There are no hidden "check-casts" or "boxing/unboxing" operations at runtime.
+
+Summary Table: Template Costs
+Category	Cost Level	Primary Driver
+Development	Moderate/High	Debugging complexity and header management.
+Compilation	High	Redundant parsing and instantiation logic.
+On-Disk (Binary)	Moderate	Instruction duplication for different types.
+Runtime	Negative	Enhanced optimization and lack of indirection.
+Mitigation Strategies at the Staff Level
+To keep a project healthy, I often employ these techniques:
+
+Extern Templates (C++11): Use extern template class std::vector<MyType>; to prevent the compiler from instantiating a common template in every TU, moving the cost to a single translation unit.
+
+Explicit Instantiation: Manually instantiate common types in a .cpp file.
+
+Type Erasure (Internal): Use a non-templated base class for logic that doesn't depend on the template parameter (the "Thin Template" pattern) to reduce binary bloat.
+
+C++20 Concepts: Constrain templates to provide better error messages and reduce the compiler's search space during overload resolution.
+
+Would you like me to demonstrate the "Thin Template" pattern to show how we reduce binary bloat in production systems?
+
+You said
+std::string_view and std::string can represent the same data, but are fundamentally different. In what ways are they different?
+
+Gemini said
+From a Staff Engineer's perspective, the difference between std::string and std::string_view isn't just about "syntax"—it's a fundamental shift in resource ownership and memory safety.
+
+Think of std::string as a House (you own it, you maintain it, and you can renovate it) and std::string_view as a Window (you can look at a house, or even just a specific room, but you don't own the bricks).
+
+1. Ownership and Lifetime
+This is the most critical distinction.
+
+std::string (The Owner): It manages a heap-allocated buffer. When the string is destroyed, the memory is freed. It follows Value Semantics.
+
+std::string_view (The Observer): It is a "borrower." It consists only of a pointer and a length (usually 16 bytes on 64-bit systems). It follows Reference Semantics.
+
+The Danger: If the underlying std::string or character array goes out of scope while the string_view still exists, you have a dangling pointer.
+
+2. Performance and "Zero-Copy"
+std::string_view was introduced in C++17 specifically to solve the "unnecessary allocation" problem.
+
+Substring Operations: * std::string::substr() creates a new string, requiring a new heap allocation and a O(N) copy.
+
+std::string_view::substr() simply creates a new view with a shifted pointer and a smaller length. This is an O(1) operation with zero allocations.
+
+Passing to Functions:
+
+Passing const std::string& is efficient but requires the caller to already have a std::string. If the caller has a const char*, a temporary std::string is allocated.
+
+Passing std::string_view accepts const char*, std::string, or even a portion of an array without ever triggering an allocation.
+
+3. Null-Termination Considerations
+This is a frequent "gotcha" in systems programming.
+
+std::string is guaranteed to be null-terminated (\0). You can always safely pass s.c_str() to legacy C functions like printf or open().
+
+std::string_view is NOT guaranteed to be null-terminated. Because it can represent a "slice" of a larger string, there may not be a \0 at data() + size().
+
+Staff Warning: Passing my_view.data() to a C function expecting a null-terminated string is a common source of buffer overreads.
+
+4. Mutability
+std::string allows you to modify the data (e.g., s[0] = 'A'). If the string grows, it handles the reallocation.
+
+std::string_view is strictly read-only regarding the underlying data. You can change where the view points (by "shrinking" it with remove_prefix), but you cannot change the characters themselves.
+
+Comparison Summary
+Feature	std::string	std::string_view
+Storage	Owns a heap buffer	Pointer + Length (Non-owning)
+Size of Object	~32 bytes (incl. SSO)	~16 bytes (2 pointers)
+Copy Cost	O(N) (Potential allocation)	O(1) (Copying two scalars)
+Null-terminated	Always	No (context-dependent)
+Best Used For	Storing and modifying data	Function parameters / Parsing
+Architectural Recommendation
+As a rule of thumb for a high-performance codebase:
+
+Use std::string when you need to store data or when you are the "producer" of the text.
+
+Use std::string_view for function parameters that only need to read data. This allows your API to be "agnostic" of whether the caller is using a std::string, a character literal, or a custom buffer.
+
+Would you like to see a code example demonstrating how string_view can lead to a "use-after-free" bug if not handled with care?
+
+You said
+Implementation is not expected of this next question, but design and its artifacts are:
+
+
+
+Q3: Given a System has 2 existing services that consume and produce data, implement a service that will transform the data, so that new requirements can be met. The 2 services cannot be changed, since these are longstanding services that meet other requirements.
+
+The requirements are as follows:
+
+1. Service one has a simple observer interface, over which it sends events. The Event carries 3 things, a flag, a string and an enum representing the operation on the string.
+
+2. Service 2 used to implement an observer on Service one and processed every single operation, this new service must do mapping of events so that Service 2 does not do every operation.
+
+3. There are 4 operations, SEND: sends data to the target id’d by the string, with the flag indicating delay, REMOVE: remove the target id’d by the string, with the flag indicating re-add, PING: send a heartbeat message to the target id’d by the string, flag is meaningless, ADD: add a target by name of string, flag indicates whether or not to replace the target.
+
+4. New requirements have added meaning to flag in PING, the flag is whether an error should be propagated on failure.
+
+5. The New Service should take in from std::cout a target string id and ensure that the flag is set to high for these targets.
+
+6. C++ 17, compilable on CLANG 18, given a linux environment
+
+7. Design and begin the implementation following the design of this system.
+
+Gemini said
+This is a classic Adapter/Mediator pattern challenge. At a Staff level, the priority is to decouple the two legacy services and introduce a "Transformation Layer" that is both extensible and performant.
+
+1. System Design & Architectural Vision
+Since Service 1 and Service 2 are immutable, we insert Service 3 (The Transformer) as a "Man-in-the-Middle."
+
+Ingestion: Service 3 implements the IService1Observer interface to receive raw events.
+
+Transformation Engine: A mapping logic that applies the new requirements (Requirement 4 & 5).
+
+Filtering/Dispatching: Only "mapped" events are forwarded to Service 2 to reduce its processing load (Requirement 2).
+
+Dynamic Configuration: A background thread or asynchronous loop monitors std::cin to update the "High Priority" target list at runtime.
+
+2. Design Artifacts: The Transformation Logic
+To meet Requirement 4 and 5, we define a "Policy" for each operation:
+
+Original Operation	Logic / Transformation
+SEND	Pass-through to Service 2.
+REMOVE	Pass-through to Service 2.
+ADD	Pass-through to Service 2.
+PING	Transform: If string_id is in the "High Priority" list (from std::cin), set flag = true.
+3. Implementation Design (C++17)
+I will use a std::unordered_set with a std::shared_mutex for the "High Priority" targets to ensure the std::cin monitor thread doesn't block the event processing thread.
+
+The Interface & Core Service
+C++
+#include <iostream>
+#include <string>
+#include <vector>
+#include <unordered_set>
+#include <shared_mutex>
+#include <thread>
+#include <memory>
+
+enum class Op { SEND, REMOVE, PING, ADD };
+
+struct Event {
+    bool flag;
+    std::string target_id;
+    Op operation;
+};
+
+// Legacy Interfaces (Cannot be changed)
+class IService1Observer {
+public:
+    virtual ~IService1Observer() = default;
+    virtual void onEvent(const Event& e) = 0;
+};
+
+class Service2 : public IService1Observer {
+public:
+    void onEvent(const Event& e) override {
+        // Legacy processing logic here
+        std::cout << "[Service 2] Processing: " << e.target_id << std::endl;
+    }
+};
+
+// --- Service 3: The Transformer ---
+
+class EventTransformer : public IService1Observer {
+public:
+    explicit EventTransformer(Service2& s2) : target_service_(s2) {}
+
+    void onEvent(const Event& e) override {
+        Event transformed = e;
+
+        // Requirement 4 & 5: Transform PING based on dynamic priority list
+        if (e.operation == Op::PING) {
+            if (is_high_priority(e.target_id)) {
+                transformed.flag = true; 
+            }
+        }
+
+        // Requirement 2: Logic to determine if Service 2 should receive this
+        // Example: Only forward if it's a valid mapping (Simplified for this scope)
+        dispatch(transformed);
+    }
+
+    void add_high_priority_target(std::string id) {
+        std::unique_lock lock(mtx_);
+        high_priority_targets_.insert(std::move(id));
+    }
+
+private:
+    bool is_high_priority(const std::string& id) {
+        std::shared_lock lock(mtx_);
+        return high_priority_targets_.find(id) != high_priority_targets_.end();
+    }
+
+    void dispatch(const Event& e) {
+        target_service_.onEvent(e);
+    }
+
+    Service2& target_service_;
+    std::shared_mutex mtx_;
+    std::unordered_set<std::string> high_priority_targets_;
+};
+
+// Requirement 5: Input Monitor
+void run_input_monitor(EventTransformer& transformer) {
+    std::string input;
+    while (std::cin >> input) {
+        transformer.add_high_priority_target(input);
+        std::cout << "Target '" << input << "' set to High Priority.\n";
+    }
+}
+4. Strategic Analysis
+Concurrency: I used std::shared_mutex because is_high_priority (Read) will happen much more frequently than add_high_priority_target (Write from std::cin). This prevents "spurious waiting" for the event stream.
+
+Memory Efficiency: The Event is copied into a transformed object. Since the event only contains a bool, an enum, and a std::string, the cost is low. For a Staff-level optimization, if the string were massive, I would use std::move or a COW (Copy-On-Write) string.
+
+Scalability: If "Service 2 does not do every operation" implies specific filtering (e.g., ignore PINGs if the flag is false), we could easily add an if guard in the dispatch method.
+
+Would you like me to implement a specific filtering predicate to further reduce the load on Service 2?
+
+You said
+For this question, a segment of code is provided. Please review and provide feedback in a structured and professional manner. Explain issues with enough clarity that an implementer could take action on the feedback.
+
+Environment is CLANG 18, Linux, C++17.
+
+
+
+```
+
+enum class EventType {
+
+Message = 0x01,
+
+KeepAlive = 0x02,
+
+Notification = 0x04,
+
+StartComms = 0x08,
+
+EndComms = 0x10,
+
+RequestSendData = 0x20,
+
+SendData = 0x40,
+
+};
+
+
+
+class Router;
+
+
+
+class IListener {
+
+public:
+
+virtual void initialize(Router& router) = 0;
+
+virtual void handle(EventType event, unsigned char* data) = 0;
+
+virtual std::vector<EventType> getEvents() const = 0;
+
+};
+
+
+
+class Router {
+
+public:
+
+void addListener(IListener* listener) {
+
+std::scoped_lock l(mMutex);
+
+mListeners[listener] = listener->getEvents();
+
+}
+
+
+
+void routeData(EventType event, unsigned char* data) {
+
+std::scoped_lock l(mMutex);
+
+for (auto it = mListeners.begin(); it != mListeners.end(); it++) {
+
+if (std::find(it->second.begin(), it->second.end(), event) != it->second.end()) {
+
+it->first->handle(event, data);
+
+}
+
+}
+
+}
+
+private:
+
+std::mutex mMutex;
+
+std::map<IListener*, std::vector<EventType>> mListeners;
+
+};
+
+
+
+class IO {
+
+public:
+
+IO(Router& router) : mRouter(router) {}
+
+virtual ~IO() {}
+
+
+
+// Defined per-use case - each io method may have different applicable events
+
+virtual EventType getEventType(unsigned char* data) = 0;
+
+
+
+void sendData(EventType event, unsigned char* data) {
+
+mData.push_back(data);
+
+}
+
+
+
+void onData(unsigned char* data, size_t len) {
+
+mRouter.routeData(getEventType(data), data);
+
+}
+
+
+
+virtual bool read(unsigned char* data, size_t len) = 0;
+
+virtual bool write(unsigned char* data, size_t len) = 0;
+
+
+
+void loop() {
+
+while (mFlag) {
+
+constexpr size_t DATA_SIZE = 1024;
+
+unsigned char data[DATA_SIZE];
+
+if (read(data, DATA_SIZE)) {
+
+onData(data, DATA_SIZE);
+
+}
+
+for (auto bytesToWrite : mData) {
+
+if (!write(bytesToWrite, sizeof(bytesToWrite))) {
+
+break;
+
+}
+
+}
+
+}
+
+}
+
+
+
+private:
+
+std::atomic_bool mFlag;
+
+Router& mRouter;
+
+std::vector<unsigned char*> mData;
+
+};
+
+```
+
+Gemini said
+This code review is conducted from the perspective of a Staff Engineer focusing on memory safety, concurrency, and architectural scalability. While the logic is clean, there are several critical flaws regarding pointer ownership and thread contention that would lead to undefined behavior in a production Linux environment.
+
+1. Critical Memory & Safety Issues
+1.1 Stack-to-Heap Escape (Dangling Pointers)
+In IO::loop(), the data buffer is allocated on the stack. This buffer is passed to onData → routeData → handle.
+
+The Risk: If any IListener implementation attempts to process that data asynchronously or store the pointer for later use, it will point to an invalidated stack frame once read() finishes or loop() iterates.
+
+Action: Change handle to accept std::vector<uint8_t>, std::span<uint8_t> (if C++20 were available), or a std::shared_ptr. At minimum, use const unsigned char* to signal non-ownership.
+
+1.2 sizeof Logic Error
+In IO::loop(), you call write(bytesToWrite, sizeof(bytesToWrite)).
+
+The Issue: bytesToWrite is an unsigned char*. sizeof(bytesToWrite) will return the size of the pointer (8 bytes on a 64-bit Linux system), not the size of the underlying data.
+
+Action: The mData vector must store a structure (e.g., std::vector<unsigned char>) that tracks the actual length of the payload.
+
+1.3 Memory Leaks
+The mData vector in IO stores raw unsigned char*.
+
+The Issue: There is no code to delete or free these pointers after they are written or when the IO object is destroyed.
+
+Action: Transition mData to std::vector<std::vector<unsigned char>> or std::deque<std::unique_ptr<unsigned char[]>>.
+
+2. Concurrency & Performance
+2.1 Nested Blocking Calls (The "Observer Deadlock")
+Router::routeData holds a std::scoped_lock while calling it->first->handle(...).
+
+The Risk: If any IListener::handle implementation calls back into the Router (e.g., to add/remove a listener or route a response), the thread will deadlock on mMutex.
+
+Action: Extract the list of interested listeners into a local temporary vector while holding the lock, release the lock, and then iterate through the listeners to call handle.
+
+2.2 Inefficient Lookup
+Router::routeData performs an O(N⋅M) search (where N is the number of listeners and M is the number of events per listener) for every packet.
+
+The Issue: This will not scale if you have hundreds of listeners or high-frequency data.
+
+Action: Invert the mapping. Use std::unordered_map<EventType, std::vector<IListener*>>. This makes routing an O(1) hash lookup.
+
+3. Design & API Improvements
+3.1 Pointer Ownership in addListener
+addListener takes a raw IListener*.
+
+The Issue: The Router has no way of knowing if the listener has been deleted.
+
+Action: Use std::weak_ptr<IListener> if the Router shouldn't own the object, or std::shared_ptr if it should.
+
+3.2 Const Correctness
+EventType getEventType(unsigned char* data) should accept const unsigned char*.
+
+routeData and onData should likewise treat input data as const.
+
+Suggested Refactor Snippet (Architectural Shift)
+C++
+// Recommended: Inverted mapping for O(1) routing
+class Router {
+public:
+    void addListener(std::shared_ptr<IListener> listener) {
+        std::scoped_lock l(mMutex);
+        for (auto event : listener->getEvents()) {
+            mEventMap[event].push_back(listener);
+        }
+    }
+
+    void routeData(EventType event, const std::vector<unsigned char>& data) {
+        std::vector<std::shared_ptr<IListener>> targets;
+        {
+            std::scoped_lock l(mMutex);
+            if (mEventMap.count(event)) {
+                targets = mEventMap[event]; 
+            }
+        }
+        // Execute outside the lock to prevent deadlocks
+        for (auto& listener : targets) {
+            listener->handle(event, data);
+        }
+    }
+private:
+    std::mutex mMutex;
+    std::unordered_map<EventType, std::vector<std::shared_ptr<IListener>>> mEventMap;
+};

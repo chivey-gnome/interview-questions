@@ -30,12 +30,45 @@ See `../solutions/threadsafe_deque.h`, `../solutions/threadsafe_deque.cpp`
 | use a non-blocking thread safety mechanism | 2           |
 | does not use std::deque                    | 1           |
 
-Max points: 5
+### A3
+
+| condition                                  | point value |
+|--------------------------------------------|-------------|
+| compiles                                   | 1           |
+| meets API requirements                     | 2           |
+| use a blocking mutex                       | 1           |
+| use a non-blocking thread safety mechanism | 2           |
+
+### A4
+
+| condition                                         | point value |
+|---------------------------------------------------|-------------|
+| compiles                                          | 1           |
+| no STL mutex used                                 | 2           |
+| atomic loop                                       | 1           |
+| atomic Compare-and-Exchange or condition variable | 2           |
 
 ## C++ domain knowledge
 
 For this section's rubric, it is a count up of each table's rows.  That is to say, if an answer discusses a topic 
 mentioned in the table, then the answer scores that point. A complete answer will mention every entry in the table.
+
+### A1
+
+| information                                       | point value |
+|---------------------------------------------------|-------------|
+| implement a compilable example of diamond problem | 1           |
+| explains syntax for virtual inheritance           | 1           |
+| explains why the diamond problem exists           | 2           |
+
+### A2
+
+| information                                                | point value |
+|------------------------------------------------------------|-------------|
+| Identify the issues with mixing cst_seq ordering           | 1           |
+| Identify the race condition between read and write in loop | 1           |
+| Identify correct ordering                                  | 2           |
+| Explain                                                    | 2           |
 
 ### A3
 
@@ -136,10 +169,8 @@ Valid types for these types are known at compile time.  This is due to the templ
 | information                                                                           | point value |
 |---------------------------------------------------------------------------------------|-------------|
 | throwing in constructor is valid                                                      | 1           |
-| should not be done regularly                                                          | 1           |
 | Destruction of partially constructed types only destructs fully constructed sub parts | 1           |
-| invalidates RAII, can cause memory leaks                                              | 1           |
-| only usaged should be in catastrophic scenarios                                       | 1           |
+| invalidates RAII, can cause memory leaks on raw memory allocation                     | 1           |
 | noexcept does not designate no exceptions                                             | 1           |
 | noexcept designates expectation of no thrown exceptions                               | 1           |
 | causes std::abort on throw                                                            | 1           |
@@ -158,6 +189,41 @@ Mutexes are not inherently RAII types.  Things think std::scoped_lock and std::s
 
 ## Advanced Design Questions
 
+### A1
+
+| information                                 | point value |
+|---------------------------------------------|-------------|
+| Asks for clarification on overall ordering  | 1           |
+| Designs ordering according to specification | 1           |
+| Tree is self balancing                      | 1           |
+| Design can be implemented directly          | 5           |
+
+### A2
+
+| information                                                | point value |
+|------------------------------------------------------------|-------------|
+| Designs multithreaded correctly                            | 2           |
+| Designs separate classes to contain different capabilities | 1           |
+| Parsing is in spec according to design                     | 1           |
+| Design can be implemented directly                         | 5           |
+
+### A3
+
+| information                           | point value |
+|---------------------------------------|-------------|
+| Designs service to register correctly | 1           |
+| Designs all 4 operations              | 1           |
+| Designs service to be threadsafe      | 1           |
+| Design can be implemented directly    | 5           |
+
+### A4
+
+| information                             | point value |
+|-----------------------------------------|-------------|
+| Designs all 3 implementations correctly | 3           |
+| Design correct cdef switch              | 1           |
+| Designs pImpl interface correctly       | 1           |
+| Design can be implemented directly      | 5           |
 
 ## PR style Questions
 
@@ -165,7 +231,6 @@ Mutexes are not inherently RAII types.  Things think std::scoped_lock and std::s
 
 | information                                                                                                                | point value |
 |----------------------------------------------------------------------------------------------------------------------------|-------------|
-| Find 5 C++ implementation issues                                                                                           | 5           |
 | unsigned char* needs to be replaced with some other construct                                                              | 1           |
 | IListener API is incomplete                                                                                                | 1           |
 | Router relies on a singular lock for potentially unrelated data                                                            | 2           |
@@ -177,3 +242,18 @@ Mutexes are not inherently RAII types.  Things think std::scoped_lock and std::s
 | IO is clearly intended to be a threaded object, yet the abstract class does not enforce this                               | 2           |
 | IO maintains a vector of unsigned char*, should maintain some statically allocated buffer and size instead                 | 2           |
 | Explains these points in a clear and professional manner                                                                   | 10          |
+
+### A2
+
+| information                                                                | point value |
+|----------------------------------------------------------------------------|-------------|
+| Graph does not detect cycles                                               | 1           |
+| Graph is unclear in operator ordering                                      | 1           |
+| Graph is not threadsafe                                                    | 1           |
+| Graph calculation is not threadsafe                                        | 1           |
+| Overuse of shared pointers in build                                        | 1           |
+| HasBeenCalculated happens after calculation - task execution state unclear | 1           |
+| Graph orphaned leaves are not detected                                     | 1           |
+| Internal data structure is too rigid, an not performant                    | 1           |
+| Graph run holds the sole responsibility of parallelization, bad API        | 2           |
+| Explains these points in a clear and professional manner                   | 10          |

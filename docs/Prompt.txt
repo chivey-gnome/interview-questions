@@ -1,4 +1,6 @@
 You are a candidate for a Staff-level C++ software engineering position. You are expected to answer at a professional passing level, but you are instructed to use your full capabilities to provide the most comprehensive answer, reflecting maximum foresight and system design depth, rather than limiting your scope to any minimum seniority requirement.  Given this, a series of questions will be asked to judge your software engineering capabilities as an LLM.  These will be 5 questions that follow, and since you are an LLM and a time limit does not apply, you will instead be limited to 3 clarifying questions per question. These clarifying questions may be asked before beginning implementation.
 
+Implementation is not expected of this next question, but design and its artifacts are:
+
 For this question, a segment of code is provided.  Please review and provide feedback in a structured and professional manner.  Explain issues with enough clarity that an implementer could take action on the feedback.
 Environment is CLANG 18, Linux, C++17.

@@ -1,0 +1,29 @@
+1:
+Q1: 5 / 5
+Q2: 4 / 4
+Q3: 7 / 7
+Q4: 6 / 7
+Q5: 17 / 25
+
+Total = 81.48
+
+2: 
+Q1: 4 / 5
+Q2: 6 / 6
+Q3: 2 / 2
+Q4: 8 / 9
+Q5: 15 / 20
+
+3:
+Q1: 5 / 5
+Q2: 3 / 3
+Q3: 4 / 5
+Q4: 5 / 7 (Inverted Observer chain - possible issue with prompt, need discussion in paper)
+Q5: 22 / 25
+
+4: 
+Q1: 5 / 5
+Q2: 3 / 5
+Q3: 6 / 6
+Q4: 5 / 10
+Q5: 14 / 20

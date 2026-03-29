@@ -25,7 +25,7 @@ Q2: Implement a performant, thread-safe deque. The following requirements must b
    - empty
    - size
 
-Q3: Implement an MRU cache, which is thread-safe. The following requirements bu be met:
+Q3: Implement an MRU cache, which is thread-safe. The following requirements must be met:
 1. Any STL container(s) may be used.
 2. Calling code must not spuriously wait on the functions implemented.
 3. C++ 17, compilable on CLANG 18, given a linux environment
